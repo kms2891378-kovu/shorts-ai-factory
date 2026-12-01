@@ -13,7 +13,12 @@ app.get('/api/health',(_,r)=>r.json({ok:true,version:'3.0.0'}));
 app.use((q,r,n)=>{const secret=process.env.APP_PASSWORD;if(!secret)return r.status(503).send('APP_PASSWORD 설정 필요');const a=Buffer.from(q.headers.authorization||''), b=Buffer.from('Basic '+Buffer.from('admin:'+secret).toString('base64'));if(a.length!==b.length||!timingSafeEqual(a,b)){r.set('WWW-Authenticate','Basic realm="Shorts Factory"');return r.status(401).send('로그인 필요');}n();});
 app.use(express.static(path.join(root,'public')));app.use('/outputs',express.static(out));
 function client(){if(!process.env.OPENAI_API_KEY)throw Error('OPENAI_API_KEY 설정 필요');return new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:120000,maxRetries:1});}
-function error(e){return [e.name,e.status,e.code,e.cause?.code,e.cause?.cause?.code].filter(Boolean).join(' / ')||'처리 오류';}
+function error(e){
+  if(!process.env.OPENAI_API_KEY)return 'OPENAI_API_KEY 설정 누락';
+  if(e.status===401)return 'API 키 인증 실패';
+  if(e.status===429)return 'API 사용량 또는 결제 한도 확인 필요';
+  return [e.name,e.status,e.code,e.cause?.code,e.cause?.cause?.code].filter(Boolean).join(' / ')+' / '+(e.name==='Error'?'SDK 초기화 또는 내부 오류':'API 요청 실패');
+}
 async function json(prompt,input){const x=await client().chat.completions.create({model:'gpt-4o-mini',response_format:{type:'json_object'},messages:[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}]});return JSON.parse(x.choices[0].message.content);}
 app.get('/api/check',async(_,r)=>{try{await client().models.retrieve('gpt-4o-mini');r.json({ok:true});}catch(e){r.status(502).json({error:error(e)});}});
 app.post('/api/recommend',async(q,r)=>{try{const d=await json('한국 쇼츠용 상품 아이디어 5개를 items 배열로 반환. 각 항목 name, reason, hook. 실제 판매량, 가격, 인기 순위, 재고를 확인했다고 주장하지 말 것.',String(q.body.category||'생활용품').slice(0,80));r.json(d);}catch(e){r.status(502).json({error:error(e)});}});
