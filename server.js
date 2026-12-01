@@ -19,7 +19,17 @@ function error(e){
   if(e.status===429)return 'API 사용량 또는 결제 한도 확인 필요';
   return [e.name,e.status,e.code,e.cause?.code,e.cause?.cause?.code].filter(Boolean).join(' / ')+' / '+(e.name==='Error'?'SDK 초기화 또는 내부 오류':'API 요청 실패');
 }
-async function json(prompt,input){const x=await client().chat.completions.create({model:'gpt-4o-mini',response_format:{type:'json_object'},messages:[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}]});return JSON.parse(x.choices[0].message.content);}
+async function json(prompt,input){
+  const x=await client().chat.completions.create({
+    model:'gpt-4o-mini',
+    response_format:{type:'json_object'},
+    messages:[
+      {role:'system',content:prompt+' 반드시 JSON 형식으로 응답하세요.'},
+      {role:'user',content:JSON.stringify(input)}
+    ]
+  });
+  return JSON.parse(x.choices[0].message.content);
+}
 app.get('/api/check',async(_,r)=>{try{await client().models.retrieve('gpt-4o-mini');r.json({ok:true});}catch(e){r.status(502).json({error:error(e)});}});
 app.post('/api/recommend',async(q,r)=>{try{const d=await json('한국 쇼츠용 상품 아이디어 5개를 items 배열로 반환. 각 항목 name, reason, hook. 실제 판매량, 가격, 인기 순위, 재고를 확인했다고 주장하지 말 것.',String(q.body.category||'생활용품').slice(0,80));r.json(d);}catch(e){r.status(502).json({error:error(e)});}});
 function stamp(s){let m=Math.round(s*1000);return new Date(m).toISOString().slice(11,23).replace('.',',');}
