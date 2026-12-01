@@ -1,127 +1,24 @@
-import express from "express";
-import OpenAI from "openai";
-import { v4 as uuid } from "uuid";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const app = express();
-const PORT = process.env.PORT || 10000;
-const OUT = path.join(__dirname, "outputs");
-
-app.use(express.json({ limit: "2mb" }));
-app.use(express.static(path.join(__dirname, "public")));
-app.use("/outputs", express.static(OUT));
-
-app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, app: "SHORTS AI FACTORY", version: "2.0.0" });
-});
-
-function getClient() {
-  if (!process.env.OPENAI_API_KEY) {
-    const err = new Error("서버에 OPENAI_API_KEY 환경변수가 설정되지 않았습니다.");
-    err.status = 503;
-    throw err;
-  }
-  return new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-}
-
-function srtTime(seconds) {
-  const ms = Math.max(0, Math.round(seconds * 1000));
-  const h = String(Math.floor(ms / 3600000)).padStart(2, "0");
-  const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, "0");
-  const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
-  const milli = String(ms % 1000).padStart(3, "0");
-  return `${h}:${m}:${s},${milli}`;
-}
-
-app.post("/api/create", async (req, res) => {
-  const title = String(req.body?.product || "").trim().slice(0, 100);
-  const style = String(req.body?.style || "현실적인 제품 사용 후기").slice(0, 80);
-  if (!title) return res.status(400).json({ error: "상품명 또는 주제를 입력해 주세요." });
-
-  const id = uuid();
-  const workDir = path.join(OUT, id);
-  await fs.mkdir(workDir, { recursive: true });
-
-  try {
-    const openai = getClient();
-
-    const scriptResponse = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: "당신은 한국어 유튜브 쇼츠 광고 대본 작가입니다. 과장된 효능이나 검증되지 않은 사실을 만들지 마세요. 25~35초 분량. JSON으로 title, narration, captions 배열을 반환하세요. captions는 짧은 한국어 자막 문장 5~8개입니다." },
-        { role: "user", content: `상품/주제: ${title}\n영상 분위기: ${style}\n구매를 강요하지 않는 자연스러운 쇼츠 대본을 작성하세요.` }
-      ]
-    });
-
-    const raw = scriptResponse.choices?.[0]?.message?.content || "{}";
-    const script = JSON.parse(raw);
-    if (!script.narration) throw new Error("대본 생성 결과가 비어 있습니다.");
-
-    const imageResult = await openai.images.generate({
-      model: "gpt-image-1",
-      prompt: `세로형 9:16의 현실적인 상업 사진. 주제는 "${title}". ${style}. 자연스러운 한국 라이프스타일 광고 사진, 고품질 조명, 실제 촬영 같은 질감. 이미지 안에 글자나 로고를 넣지 마세요.`,
-      size: "1024x1536"
-    });
-    const b64 = imageResult.data?.[0]?.b64_json;
-    if (!b64) throw new Error("이미지 생성 결과를 받지 못했습니다.");
-    const imagePath = path.join(workDir, "scene.png");
-    await fs.writeFile(imagePath, Buffer.from(b64, "base64"));
-
-    const speech = await openai.audio.speech.create({
-      model: "tts-1-hd",
-      voice: "nova",
-      input: script.narration,
-      response_format: "mp3"
-    });
-    const audioPath = path.join(workDir, "voice.mp3");
-    await fs.writeFile(audioPath, Buffer.from(await speech.arrayBuffer()));
-
-    const captionLines = Array.isArray(script.captions) && script.captions.length
-      ? script.captions : [script.narration];
-    const audioProbe = await execFileAsync("ffprobe", [
-      "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audioPath
-    ]);
-    const duration = Math.max(8, Number(audioProbe.stdout.trim()) || 25);
-    const segment = duration / captionLines.length;
-    const srt = captionLines.map((line, i) =>
-      `${i + 1}\n${srtTime(i * segment)} --> ${srtTime(Math.min(duration, (i + 1) * segment))}\n${String(line).replace(/[\\r\\n]+/g, " ")}\n`
-    ).join("\n");
-    const srtPath = path.join(workDir, "captions.srt");
-    await fs.writeFile(srtPath, srt, "utf8");
-
-    const videoPath = path.join(workDir, "shorts.mp4");
-    const subtitleFilter = `subtitles=${srtPath}:force_style='FontName=Noto Sans CJK KR,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=150'`;
-    await execFileAsync("ffmpeg", [
-      "-y", "-loop", "1", "-i", imagePath, "-i", audioPath,
-      "-vf", `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0007,1.12)':d=1:s=1080x1920:fps=30,${subtitleFilter},format=yuv420p`,
-      "-t", String(duration), "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
-      "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", videoPath
-    ], { maxBuffer: 10 * 1024 * 1024 });
-
-    res.json({
-      ok: true,
-      title: script.title || title,
-      narration: script.narration,
-      captions: captionLines,
-      videoUrl: `/outputs/${id}/shorts.mp4`,
-      note: "현재 버전은 AI 생성 이미지에 움직임 효과를 적용하는 방식이며, 실제 생성형 동영상 클립은 포함하지 않습니다."
-    });
-  } catch (error) {
-    console.error("CREATE_ERROR", error);
-    const status = error.status || 500;
-    res.status(status).json({
-      error: status === 503 ? error.message : `제작 중 오류가 발생했습니다: ${error.message}`
-    });
-  }
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`SHORTS AI FACTORY listening on ${PORT}`);
-});
+import express from 'express';
+import OpenAI from 'openai';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {randomUUID,timingSafeEqual} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const run=promisify(execFile), root=path.dirname(fileURLToPath(import.meta.url)), out=path.join(root,'outputs');
+const app=express(), jobs=new Map(); let busy=false;
+app.use(express.json({limit:'32kb'}));
+app.get('/api/health',(_,r)=>r.json({ok:true,version:'3.0.0'}));
+app.use((q,r,n)=>{const secret=process.env.APP_PASSWORD;if(!secret)return r.status(503).send('APP_PASSWORD 설정 필요');const a=Buffer.from(q.headers.authorization||''), b=Buffer.from('Basic '+Buffer.from('admin:'+secret).toString('base64'));if(a.length!==b.length||!timingSafeEqual(a,b)){r.set('WWW-Authenticate','Basic realm="Shorts Factory"');return r.status(401).send('로그인 필요');}n();});
+app.use(express.static(path.join(root,'public')));app.use('/outputs',express.static(out));
+function client(){if(!process.env.OPENAI_API_KEY)throw Error('OPENAI_API_KEY 설정 필요');return new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:120000,maxRetries:1});}
+function error(e){return [e.name,e.status,e.code,e.cause?.code,e.cause?.cause?.code].filter(Boolean).join(' / ')||'처리 오류';}
+async function json(prompt,input){const x=await client().chat.completions.create({model:'gpt-4o-mini',response_format:{type:'json_object'},messages:[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}]});return JSON.parse(x.choices[0].message.content);}
+app.get('/api/check',async(_,r)=>{try{await client().models.retrieve('gpt-4o-mini');r.json({ok:true});}catch(e){r.status(502).json({error:error(e)});}});
+app.post('/api/recommend',async(q,r)=>{try{const d=await json('한국 쇼츠용 상품 아이디어 5개를 items 배열로 반환. 각 항목 name, reason, hook. 실제 판매량, 가격, 인기 순위, 재고를 확인했다고 주장하지 말 것.',String(q.body.category||'생활용품').slice(0,80));r.json(d);}catch(e){r.status(502).json({error:error(e)});}});
+function stamp(s){let m=Math.round(s*1000);return new Date(m).toISOString().slice(11,23).replace('.',',');}
+async function produce(id,input){const j=jobs.get(id), dir=path.join(out,id);try{await fs.mkdir(dir,{recursive:true});j.stage='대본 생성';const d=await json('한국어 쇼츠 작가. JSON title, description, hashtags 배열, scenes 배열 정확히 3개. 각 scene은 narration (한국어 2문장 이내, 40~65자), image (영어 이미지 설명). 직접 사용한 척하거나 검증되지 않은 효능, 가격, 할인 주장 금지. 제품 이미지가 아닌 경우 예시 이미지로 표시하도록 description에 안내. 전체 25~35초 목표.',input);if(!Array.isArray(d.scenes)||d.scenes.length!==3||d.scenes.some(s=>typeof s.narration!=='string'||!s.narration.trim()||s.narration.length>180))throw Error('Invalid script');const c=client();for(let i=0;i<3;i++){const s=d.scenes[i];j.stage=`장면 ${i+1}/3 이미지 생성`;const img=await c.images.generate({model:'gpt-image-1',size:'1024x1536',quality:'low',prompt:`Illustrative vertical commercial photo, no text or logos. ${input.product}. ${s.image}`});await fs.writeFile(path.join(dir,`i${i}.png`),Buffer.from(img.data[0].b64_json,'base64'));j.stage=`장면 ${i+1}/3 음성 및 자막`;const a=await c.audio.speech.create({model:'tts-1',voice:'nova',input:s.narration,response_format:'mp3'});await fs.writeFile(path.join(dir,`a${i}.mp3`),Buffer.from(await a.arrayBuffer()));const p=await run('ffprobe',['-v','error','-show_entries','format=duration','-of','csv=p=0',`a${i}.mp3`],{cwd:dir});const dur=Number(p.stdout);if(!Number.isFinite(dur)||dur<=0)throw Error('Invalid audio duration');const lines=s.narration.match(/.{1,19}/gu)||[s.narration];const subs=lines.map((l,k)=>`${k+1}\n${stamp(dur*k/lines.length)} --> ${stamp(dur*(k+1)/lines.length)}\n${l}\n`).join('\n');await fs.writeFile(path.join(dir,`s${i}.srt`),subs);await run('ffmpeg',['-y','-loop','1','-i',`i${i}.png`,'-i',`a${i}.mp3`,'-vf',`scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,zoompan=z='min(zoom+0.0008,1.1)':d=1:s=720x1280:fps=24,subtitles=s${i}.srt:force_style='FontName=Noto Sans CJK KR,FontSize=18,Outline=2,Alignment=2,MarginV=100',format=yuv420p`,'-t',String(dur),'-c:v','libx264','-threads','2','-preset','ultrafast','-c:a','aac','-ar','44100','-ac','2',`v${i}.mp4`],{cwd:dir,timeout:180000,maxBuffer:4e6});}j.stage='최종 영상 합성';await fs.writeFile(path.join(dir,'concat.txt'),[0,1,2].map(i=>`file 'v${i}.mp4'`).join('\n'));await run('ffmpeg',['-y','-f','concat','-safe','0','-i','concat.txt','-c','copy','-movflags','+faststart','shorts.mp4'],{cwd:dir});j.result={title:d.title,description:(input.link?'이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.\n':'')+String(d.description||'')+'\nAI 생성 예시 이미지 및 AI 음성 사용.\n'+input.link,hashtags:d.hashtags,narration:d.scenes.map(s=>s.narration).join('\n'),videoUrl:`/outputs/${id}/shorts.mp4`};j.stage='완료';j.state='done';}catch(e){j.state='error';j.error=error(e);console.error('JOB_ERROR',id,j.stage,j.error);}finally{busy=false;}}
+app.post('/api/create',(q,r)=>{if(busy)return r.status(409).json({error:'다른 영상 제작 중'});const product=String(q.body.product||'').trim().slice(0,100),style=String(q.body.style||'').slice(0,80),link=String(q.body.link||'').trim().slice(0,500);if(!product|| (link&&!/^https:\/\/(link\.coupang\.com|www\.coupang\.com)\//i.test(link)))return r.status(400).json({error:'상품명 또는 쿠팡 링크 확인'});const id=randomUUID();busy=true;jobs.set(id,{state:'running',stage:'준비'});r.status(202).json({id});void produce(id,{product,style,link});});
+app.get('/api/jobs/:id',(q,r)=>{const j=jobs.get(q.params.id);return j?r.json(j):r.status(404).json({error:'작업 없음: 서버 재시작 가능'});});
+app.listen(process.env.PORT||10000,'0.0.0.0');
