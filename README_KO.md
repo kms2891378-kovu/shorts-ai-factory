@@ -1,35 +1,30 @@
-# SHORTS AI FACTORY
+# SHORTS AI FACTORY v2
 
-## 현재 구현된 기능
-- 상품명/상품 설명 입력
-- 상품 원본 사진 업로드
-- OpenAI로 한국어 쇼츠 대본과 자막 문구 생성
-- 상품 사진을 참고한 AI 세로형 장면 이미지 생성
-- OpenAI TTS 한국어 음성 생성
-- FFmpeg로 1080x1920 MP4, 줌 움직임, 자막 합성
-- 완성 MP4 다운로드
+## 포함 기능
+- 한국어 쇼츠 대본 생성 (GPT-4o mini)
+- 주제 기반 세로형 AI 이미지 생성 (gpt-image-1)
+- 한국어 음성 생성 (tts-1-hd)
+- 자막 및 9:16 MP4 자동 합성 (FFmpeg)
 
-## 아직 구현되지 않은 기능
-현재 버전은 AI가 생성한 정지 장면 1장에 카메라 움직임을 적용합니다.
-실제 AI 동영상 클립 생성(인물/제품 동작이 프레임마다 생성되는 기능)은 영상 생성 제공업체와 모델을 선택한 뒤 별도 연결해야 합니다. 이를 완료한 것처럼 표시하지 않습니다.
+## 중요 제한
+이 버전은 AI가 만든 정지 이미지에 줌/패닝 효과를 주는 방식입니다. 실제 생성형 동영상 모델로 움직이는 장면을 생성하는 기능은 포함하지 않습니다. 제품의 실제 외형을 정확히 재현하려면 상품 사진을 입력받아 이미지 편집 모델에 전달하는 별도 기능이 필요합니다.
 
-## 필요한 것
-- Node.js 20 이상
-- FFmpeg 및 ffprobe 설치
-- OpenAI API 키 (텍스트, 이미지, 음성 API 사용료 발생 가능)
+## Render 배포
+1. GitHub 저장소에 프로젝트 파일 전체를 올립니다.
+2. Render에서 New > Blueprint를 선택해 저장소를 연결하면 `render.yaml` 설정을 읽습니다.
+3. Render가 `OPENAI_API_KEY` 값을 입력하라고 요청하면 본인의 OpenAI API 키를 Render 화면에만 입력합니다. 채팅이나 GitHub에 올리지 않습니다.
+4. Render의 배포 로그에서 성공 여부를 확인합니다.
+5. 서비스 URL을 아이폰 Safari에서 열고 공유 > 홈 화면에 추가합니다.
 
-## 실행
-```bash
-npm install
-cp .env.example .env
-# .env 파일에 OPENAI_API_KEY 입력
-npm start
-```
-브라우저에서 `http://localhost:3000` 접속.
+## 비용
+GitHub 저장소는 무료로 사용할 수 있지만, Render 호스팅 조건은 요금제에 따라 달라질 수 있습니다. OpenAI API 사용료는 ChatGPT 구독과 별도입니다. 무료 호스팅이 항상 켜져 있거나 영상 생성 비용까지 무료라는 뜻은 아닙니다.
 
-## 배포 환경 변수
-배포 서비스의 Secrets / Environment Variables에 `OPENAI_API_KEY`를 등록하세요.
-키를 GitHub 코드, README, 공개 이슈에 올리지 마세요.
+## 보안
+- `.env` 파일과 API 키를 GitHub에 올리지 마세요.
+- API 키는 Render의 Environment 설정에만 저장하세요.
+- 사용량 한도와 결제 설정을 확인한 뒤 API를 사용하세요.
 
-## 주의
-무료 GitHub 저장소는 소스코드 보관용입니다. GitHub 자체가 영상 제작 서버나 AI API 사용료를 제공하지 않습니다.
+## 로컬 실행
+Node.js 20 이상과 FFmpeg가 필요합니다.
+`npm install`
+`OPENAI_API_KEY=... npm start`

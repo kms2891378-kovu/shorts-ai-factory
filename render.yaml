@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: shorts-ai-factory
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: NODE_ENV
+        value: production
